@@ -27,3 +27,6 @@ Every later update works like ekgstudy. Replace public/index.html in the repo an
 2. In index.html, change `const ADS_ENABLED=false;` to `true` and add the AdSense script tag AdSense gives you.
 3. Add Google's ad domains to the Content-Security-Policy line in public/_headers, or the ads will be blocked. At minimum add https://pagead2.googlesyndication.com, https://*.googlesyndication.com, https://*.doubleclick.net, https://*.google.com and https://fundingchoicesmessages.google.com to script-src, img-src and connect-src, and add a frame-src with the same domains.
 4. Have a lawyer review the atlas credits and sources file first.
+
+## Fast-loading build (Dec 2026)
+The whole `public` folder is needed now, not just `index.html`. See tools/README.md.
