@@ -1353,7 +1353,14 @@ const capMat=new THREE.ShaderMaterial({
 in vec3 wp; out vec4 outColor;
 uniform float thDim; uniform sampler3D T; uniform sampler3D L; uniform sampler3D LM; uniform sampler3D D; uniform sampler3D Vt; uniform sampler2D pal;
 uniform vec3 origin; uniform vec3 dims; uniform int mode; uniform float sel; uniform float selB; uniform float time; uniform float op;
-uniform int cond; uniform float cp; uniform float reper; uniform vec4 cA; uniform vec4 cB; uniform vec3 pu; uniform vec3 pv;
+#if defined(HEALTHY)
+const int cond=0;
+#elif defined(ONLYC)
+const int cond=ONLYC;
+#else
+uniform int cond;
+#endif
+uniform float cp; uniform float reper; uniform vec4 cA; uniform vec4 cB; uniform vec3 pu; uniform vec3 pv;
 uniform vec4 pl[16]; uniform vec4 pa[16]; uniform int npl; uniform vec4 da[24]; uniform int nda;
 uniform sampler2D spal; uniform sampler2D cpal; uniform sampler3D H; uniform vec3 hOrigin; uniform vec3 hDims; uniform float hStep; uniform int headOn;
 uniform float lyr; uniform float lyrOn; uniform vec3 lyrCol; uniform float lyrA; uniform vec4 hv[48]; uniform vec4 hw[48]; uniform int nhv; uniform int L2; uniform int L3; uniform int L4; uniform int L6; uniform int L12; uniform vec4 cC; uniform int cvar; uniform float cppv; uniform float pulse;
@@ -1474,9 +1481,9 @@ vec4 headCol(vec3 p,float od){
 void main(){
   vec3 p=wp; vec3 uvw=U(p);
   bool inVol=!(any(lessThan(uvw,vec3(0.0)))||any(greaterThan(uvw,vec3(1.0))));
-  if(!inVol){ if(headOn==1){ outColor=headCol(p,hOD(p)); return; } discard; }
-  float dep=tD(p);
-  if(headOn==1 && dep<0.3){ float od=hOD(p); if(od>0.15){ outColor=headCol(p,od); return; } }
+  if(!inVol&&headOn!=1) discard;
+  float dep=inVol?tD(p):0.0;
+  if(headOn==1&&(!inVol||dep<0.3)){ float od=hOD(p); if(!inVol||od>0.15){ outColor=headCol(p,od); return; } }
   vec3 q=p;
   float tum=0.0, pus=0.0, men=0.0, isc=0.0, hyp=0.0, micro=0.0, blood=0.0, age=0.0, edema=0.0, infarct=0.0, pen=0.0, necro=0.0, enh=0.0, plaque=0.0, csf=0.0, halo=0.0, ripple=0.0, fillGM=0.0, heal=0.0;
   // ---------- geometry warps ----------
@@ -2536,6 +2543,35 @@ function labelPoint(ids,ax,pos){const s=computeSlice(ax,pos);if(!s)return null;l
 const tu=new THREE.Vector3(),tv=new THREE.Vector3();
 let activeCond=null, cp=0, playing=false, reperT=2, callouts=[], coSig='';
 const U_=capMat.uniforms;
+/* ---------- graphics programs ----------
+   The cut shader draws 24 conditions, and Windows needs several seconds to prepare all of it. So the page opens on a light build that only
+   knows the healthy brain (HEALTHY), and the full one is prepared in the background once the page is up. If a condition is opened before
+   that's done, a build for just that condition (ONLYC) is prepared first. All three draw exactly the same picture. */
+renderer.debug.checkShaderErrors=/shaderdebug/.test(location.search);
+const glx=renderer.getContext(), PSC=glx.getExtension('KHR_parallel_shader_compile');
+/* start every program at once and wait without freezing the page; only then does three.js touch them */
+const clipDummy={};
+async function prepPrograms(only){
+  const made=[], STOP={}, tr=Object.getPrototypeOf(scene).traverse;
+  const pass=()=>{
+    const by=new Map(); scene.traverse(o=>{ if(!o.material||(only&&o!==only))return; for(const m of [].concat(o.material)){ const n=(m.clippingPlanes||[]).length; if(!by.has(n))by.set(n,new Set()); by.get(n).add(o) } });
+    for(const [n,set] of by){
+      /* three.js reads the clipping count left by the last draw, so draw one tiny thing with the right count first */
+      { const ac=renderer.autoClear; renderer.autoClear=false; let sc=clipDummy[n]; if(!sc){ const q=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.ShaderMaterial({vertexShader:'void main(){gl_Position=vec4(2.0,2.0,2.0,1.0);}',fragmentShader:'void main(){gl_FragColor=vec4(0.0);}',clippingPlanes:n?Array.from({length:n},()=>new THREE.Plane()):null})); q.frustumCulled=false; sc=clipDummy[n]=new THREE.Scene(); sc.add(q) } renderer.render(sc,camera); renderer.autoClear=ac }
+      const lk=glx.linkProgram, gp=glx.getProgramParameter;
+      glx.linkProgram=p=>{ made.push(p); return lk.call(glx,p) };
+      glx.getProgramParameter=(p,k)=>{ if(PSC&&k===glx.ACTIVE_UNIFORMS&&!gp.call(glx,p,PSC.COMPLETION_STATUS_KHR))throw STOP; return gp.call(glx,p,k) };
+      scene.traverse=cb=>tr.call(scene,o=>{ if(!set.has(o))return; try{ cb(o) }catch(e){ if(e!==STOP)throw e } });
+      try{ renderer.compile(scene,camera) }catch(e){ console.warn(e) } finally{ delete scene.traverse; delete glx.linkProgram; delete glx.getProgramParameter } } };
+  pass(); const t0=performance.now();
+  while(PSC&&performance.now()-t0<30000&&made.some(p=>glx.isProgram(p)&&!glx.getProgramParameter(p,PSC.COMPLETION_STATUS_KHR)))await new Promise(r=>setTimeout(r,16));
+  if(PSC&&!only)pass() }
+const capKeep={}, capReady={H:1};
+const capDefs=k=>k==='F'?{}:k==='H'?{HEALTHY:1}:{ONLYC:+k.slice(1)};
+function capPrep(k){ if(capKeep[k])return; const m=new THREE.ShaderMaterial({glslVersion:capMat.glslVersion,side:capMat.side,transparent:true,uniforms:capMat.uniforms,vertexShader:capMat.vertexShader,fragmentShader:capMat.fragmentShader,defines:capDefs(k)});
+  const h=new THREE.Mesh(new THREE.BufferGeometry(),m); h.visible=false; h.userData.keepInSwing=true; scene.add(h); capKeep[k]=h; prepPrograms(h).then(()=>{ capReady[k]=1; window.__capReady=Object.keys(capReady).join() }) }
+let capKey='F'; const capSet=k=>{ if(k===capKey)return; capKey=k; capMat.defines=capDefs(k); capMat.needsUpdate=true; window.__capKey=k };
+function capPick(){ const c=U_.cond.value|0; if(!c)return capSet('H'); if(capReady.F)return capSet('F'); const k='C'+c; if(!PSC||capReady[k])return capSet(k); capPrep(k) }
 Object.assign(U_,{D:{value:Dtex},Vt:{value:Vtex},cond:{value:0},cp:{value:0},reper:{value:2},cA:{value:new THREE.Vector4()},cB:{value:new THREE.Vector4()},pu:{value:new THREE.Vector3(0,1,0)},pv:{value:new THREE.Vector3(0,0,1)},
   pl:{value:Array.from({length:16},()=>new THREE.Vector4())},pa:{value:Array.from({length:16},()=>new THREE.Vector4())},npl:{value:0},da:{value:Array.from({length:24},()=>new THREE.Vector4())},nda:{value:0}});
 function V3(a){return new THREE.Vector3(a[0],a[1],a[2])}
@@ -3609,7 +3645,7 @@ function tick(now){ window.__frameNo=(window.__frameNo||0)+1; window.__inTick=tr
   doHover(now);
   camera.updateMatrixWorld(); nxTick(dt,now);
   if(window.__loupeHook){ try{window.__loupeHook()}catch(e){} }
-  renderer.render(scene,camera); if(!window.__firstR){window.__firstR=performance.now()|0}
+  capPick(); renderer.render(scene,camera); if(!window.__firstR){window.__firstR=performance.now()|0}
   if(window.__snapCb){ const cb=window.__snapCb; window.__snapCb=null; try{cb(renderer.domElement)}catch(e){} }
   if(window.__liveCb){ try{window.__liveCb(renderer.domElement)}catch(e){} }
   layoutLabels();
@@ -4847,7 +4883,7 @@ const smoothstep01=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)};
  let run=null;
  const ease=x=>{x=Math.max(0,Math.min(1,x));return x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2}, sm=(a,b,x)=>{x=Math.max(0,Math.min(1,(x-a)/(b-a)));return x*x*(3-2*x)};
  /* compile every material before the page is shown, so the first frames of the tour don't stall */
- try{ const t0=performance.now(); renderer.compile(scene,camera); window.__compileAll=[performance.now()-t0|0, renderer.info.programs.length] }catch(err){}
+ { const t0=performance.now(); { const c=U_.cond.value|0; if(c)capReady['C'+c]=1; capSet(c?'C'+c:'H') } await prepPrograms(); window.__compileAll=[performance.now()-t0|0, renderer.info.programs.length] }
  /* three passes, one per plane; the last lands face-on on the sagittal cut */
  /* one sagittal cut sweeping through the brain while it turns, landing face-on */
  const PH=[{pl:'sag',from:0.8,to:null,yaw:[-1.15,0],tilt:0.32,d:[0,1]}];
@@ -5687,6 +5723,8 @@ window.__brainRect=(()=>{ let cache=null, key='';
 window.__pieceAudit=()=>{ const out={}; for(let id=1;id<256;id++){ const f=info(id); if(!f)continue; try{ const mf=(f.meshId?f.meshId:(f.mesh==='cerebellum'||f.mesh==='brainstem'||f.mesh==='corpuscallosum')?f.mesh:(f.mesh+'_'+(f.side?f.side[0]:'L'))); if(!f.mesh&&!f.meshId)continue; const g=structMesh(mf); if(!g)continue; (out[mf]=out[mf]||[]).push(id) }catch(e){} } return out };
 
 requestAnimationFrame(tick);
+/* the full cut program, prepared quietly once the opening tour is over */
+if(PSC){ const later=()=>{ const B=document.body.classList; if(B.contains('booting')||B.contains('intro')){ setTimeout(later,500); return } setTimeout(()=>capPrep('F'),800) }; setTimeout(later,1500) }
 })().catch(err=>{const l=document.getElementById('load');if(l){ const p=document.createElement('p'); p.style.cssText='max-width:460px;margin:0 24px;text-align:center;line-height:1.5'; l.replaceChildren(p); p.textContent=window.__fatal||'The atlas could not start on this browser. It needs WebGL 2, which current versions of Chrome, Edge, Firefox and Safari provide. Reloading the page sometimes helps.' }console.error(err)});
 </script>
 </body>
